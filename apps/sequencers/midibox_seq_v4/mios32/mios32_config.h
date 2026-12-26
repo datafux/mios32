@@ -20,9 +20,13 @@
 #define MIOS32_LCD_BOOT_MSG_DELAY 0 // we delay the boot and print a message inside the app
 //                                <---------------------->
 #ifdef MBSEQV4P
+<<<<<<< HEAD
 #define MIOS32_LCD_BOOT_MSG_LINE1 "MIDIbox SEQ V4+.098:df"
+=======
+#define MIOS32_LCD_BOOT_MSG_LINE1 "MIDIbox SEQ V4+.099"
+>>>>>>> bcafe380b9c168eb4f43c48e50f23f5ed8efd0c4
 #else
-#define MIOS32_LCD_BOOT_MSG_LINE1 "MIDIbox SEQ V4.098"
+#define MIOS32_LCD_BOOT_MSG_LINE1 "MIDIbox SEQ V4.099"
 #endif
 #define MIOS32_LCD_BOOT_MSG_LINE2 "(C) 2026 T. Klose"
 

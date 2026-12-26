@@ -1,0 +1,123 @@
+{
+  // MIOS32 tasks: Terminal > Run Task...
+  // Requirements: bash, perl, make and the Arm GNU Toolchain 12.3.Rel1 (arm-none-eabi-*) in PATH.
+  // See .claude/skills/app-tests/SKILL.md and .claude/skills/memcheck/SKILL.md
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "MIOS32: make test",
+      "detail": "Run the tests in ci/tests of an application for its priority cores (MBHP_CORE_STM32F4, MBHP_CORE_LPC17)",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "bin/ci_run_tests.sh ${input:app}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "MIOS32: make test-all",
+      "detail": "Run the tests of an application for all supported cores (e.g. before a release)",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "bin/ci_run_tests.sh --all-cores ${input:app}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "MIOS32: test all applications",
+      "detail": "Same as the GitHub CI: the tests of every application with a ci/tests folder",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "rc=0; for a in $(find apps -type d -path '*/ci/tests' | sed 's,/ci/tests$,,' | sort); do bin/ci_run_tests.sh $a || rc=1; done; exit $rc"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "MIOS32: update memory baseline",
+      "detail": "Only for intended and agreed changes - commit the new ci/memusage_baseline.txt with a reason",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "bin/ci_memcheck.sh --all-cores --update ${input:memcheckApps}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "MIOS32: IntelliSense (compile_commands.json)",
+      "detail": "Include paths and defines of all applications for the C/C++ extension (MBHP_CORE_STM32F4); also runs when the folder is opened",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "bin/vscode_intellisense.sh"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "silent" },
+      "runOptions": { "runOn": "folderOpen" }
+    },
+    {
+      "label": "MIOS32: IntelliSense for another core",
+      "detail": "compile_commands.json with the include paths and defines of another core",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "bin/vscode_intellisense.sh --core ${input:core}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "MIOS32: build application",
+      "detail": "make cleanall + make in the application folder for one core (writes project.hex there)",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "source source_me_${input:core} && cd ${input:app} && make cleanall && make -j10"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "build"
+    },
+    {
+      "label": "MIOS32: stack analysis (avstack.pl)",
+      "detail": "Static stack usage of the last build in the application folder",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "source source_me_${input:core} && cd ${input:app} && perl $MIOS32_PATH/bin/avstack.pl | head -60"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "MIOS32: memory report (memusage.pl)",
+      "detail": "Flash/RAM per region, sections and the 20 largest symbols of the last build in the application folder",
+      "type": "process",
+      "command": "bash",
+      "args": ["-c", "source source_me_${input:core} && cd ${input:app} && perl $MIOS32_PATH/bin/memusage.pl --top 20 project_build/project.elf project_build/project.bin $MIOS32_PATH/etc/ld/$MIOS32_FAMILY/$MIOS32_PROCESSOR.ld"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "memcheckApps",
+      "type": "pickString",
+      "description": "Application(s)",
+      "options": [
+        { "label": "MIDIbox SEQ V4 + V4 Lite", "value": "apps/sequencers/midibox_seq_v4 apps/sequencers/midibox_seq_v4_lite" },
+        { "label": "MIDIbox SEQ V4", "value": "apps/sequencers/midibox_seq_v4" },
+        { "label": "MIDIbox SEQ V4 Lite", "value": "apps/sequencers/midibox_seq_v4_lite" }
+      ]
+    },
+    {
+      "id": "app",
+      "type": "pickString",
+      "description": "Application folder",
+      "options": [
+        "apps/sequencers/midibox_seq_v4",
+        "apps/sequencers/midibox_seq_v4_lite"
+      ]
+    },
+    {
+      "id": "core",
+      "type": "pickString",
+      "description": "Core",
+      "options": ["MBHP_CORE_STM32F4", "MBHP_CORE_LPC17", "MBHP_CORE_STM32"],
+      "default": "MBHP_CORE_STM32F4"
+    }
+  ]
+}

@@ -115,8 +115,27 @@ all: dirs cleanhex $(PROJECT).hex $(PROJECT_OUT)/$(PROJECT).bin $(PROJECT_OUT)/$
 # define debug/release target for easier use in codeblocks
 debug: all
 Debug: all
-release: all
 Release: all
+
+# create a release with the release.sh script of the application:
+#   make release VERSION=<version>        creates release/<application>_<version>
+#   make release RELEASE_DIR=<directory>  creates any other directory
+# without release.sh the application is not prepared for automated releases
+RELEASE_APP = $(notdir $(CURDIR))
+.PHONY: release
+release:
+	@if [ ! -f release.sh ]; then \
+	  echo "$(RELEASE_APP) is not prepared for automated releases (no release.sh in $(CURDIR))"; \
+	  exit 1; \
+	fi; \
+	dir="$(RELEASE_DIR)"; \
+	if [ -z "$$dir" ] && [ -n "$(VERSION)" ]; then dir="release/$(RELEASE_APP)_$(VERSION)"; fi; \
+	if [ -z "$$dir" ]; then \
+	  echo "SYNTAX: make release VERSION=<version>        creates release/$(RELEASE_APP)_<version>"; \
+	  echo "        make release RELEASE_DIR=<directory>  creates <directory>"; \
+	  exit 1; \
+	fi; \
+	mkdir -p "$$(dirname "$$dir")" && bash ./release.sh "$$dir"
 
 # create the output directories
 dirs:
@@ -140,12 +159,14 @@ dirs:
 	@$(NM) -n $< > $@
 
 # rule to create .elf file
-$(PROJECT_OUT)/$(PROJECT).elf: $(ALL_OBJS)
+# (cleanhex is order-only: the old .hex is removed before linking, also with make -j)
+$(PROJECT_OUT)/$(PROJECT).elf: $(ALL_OBJS) | cleanhex
 	@$(CC) $(CFLAGS) $(ALL_OBJS) $(LIBS) $(LDFLAGS) -o$@
 
 
 # rule to output project informations
-projectinfo:
+# (depends on the output files, so that it runs after them with make -j)
+projectinfo: $(PROJECT).hex $(PROJECT_OUT)/$(PROJECT).bin $(PROJECT_OUT)/$(PROJECT).lss $(PROJECT_OUT)/$(PROJECT).sym
 	@echo "-------------------------------------------------------------------------------"
 	@echo "Application successfully built for:"
 	@echo "Processor: $(PROCESSOR)"
@@ -154,7 +175,7 @@ projectinfo:
 	@echo "LCD:       $(LCD)"
 	@echo "-------------------------------------------------------------------------------"
 	$(SIZE) $(PROJECT_OUT)/$(PROJECT).elf
-	@grep -E '__ram_start|__ram_end' project_build/project.sym
+	@grep -E '__ram_start|__ram_end' $(PROJECT_OUT)/$(PROJECT).sym
 
 # default rule for compiling .c programs
 # inspired from the "super makefile" published at http://gpwiki.org/index.php/Make
@@ -163,18 +184,21 @@ projectinfo:
 # outputs assume it will be in the same dir as the source file.
 $(PROJECT_OUT)/%.o: %.c
 	@echo Creating object file for $(notdir $<)
+	@mkdir -p $(dir $@)
 	@$(CC) -Wp,-MMD,$(PROJECT_OUT)/$*.dd $(CFLAGS) -mthumb -c $< -o $@
 	@sed -e '1s/^\(.*\)$$/$(subst /,\/,$(dir $@))\1/' $(PROJECT_OUT)/$*.dd > $(PROJECT_OUT)/$*.d
 	@rm -f $(PROJECT_OUT)/$*.dd
 
 $(PROJECT_OUT)/%.o: %.cpp
 	@echo Creating object file for $(notdir $<)
+	@mkdir -p $(dir $@)
 	@$(CC) -Wp,-MMD,$(PROJECT_OUT)/$*.dd $(CPPFLAGS) -mthumb -c $< -o $@
 	@sed -e '1s/^\(.*\)$$/$(subst /,\/,$(dir $@))\1/' $(PROJECT_OUT)/$*.dd > $(PROJECT_OUT)/$*.d
 	@rm -f $(PROJECT_OUT)/$*.dd
 
 $(PROJECT_OUT)/%.o: %.s
 	@echo Creating object file for $(notdir $<)
+	@mkdir -p $(dir $@)
 	@$(CC) -Wp,-MMD,$(PROJECT_OUT)/$*.dd $(ASFLAGS) -mthumb -c $< -o $@
 	@sed -e '1s/^\(.*\)$$/$(subst /,\/,$(dir $@))\1/' $(PROJECT_OUT)/$*.dd > $(PROJECT_OUT)/$*.d
 	@rm -f $(PROJECT_OUT)/$*.dd
@@ -205,6 +229,64 @@ cleanhex:
 
 # clean temporary files + project image
 cleanall: clean cleanhex
+
+# run the tests of the application in ci/tests/<level> (see $(MIOS32_PATH)/bin/ci_run_tests.sh)
+# builds are done in a temporary folder, project.hex and $(PROJECT_OUT) are not touched
+#   make test          compile tests and static checks, priority cores (CI_CORES in ci/ci.cfg)
+#   make test-all      compile tests and static checks, all supported cores (e.g. before a release)
+#   make test-virtual  tests with a virtual prototype
+#   make test-device   tests with a physical device (set MIOS32_TEST_DEVICE)
+#   make upload        the same, as a quick way to bring a code change onto the
+#                      MIDIbox: the device tests build project.hex for the core
+#                      of the device and upload it with MIOS Studio
+.PHONY: test test-all test-virtual test-device upload
+test:
+	$(MIOS32_PATH)/bin/ci_run_tests.sh --level compile .
+test-all:
+	$(MIOS32_PATH)/bin/ci_run_tests.sh --level compile --all-cores .
+test-virtual:
+	$(MIOS32_PATH)/bin/ci_run_tests.sh --level virtual .
+test-device:
+	$(MIOS32_PATH)/bin/ci_run_tests.sh --level device .
+upload:
+	@if [ -z "$$MIOS32_TEST_DEVICE" ]; then \
+	  echo "ERROR: set MIOS32_TEST_DEVICE to a part of the MIDI port name of your MIDIbox, e.g.:"; \
+	  echo "       MIOS32_TEST_DEVICE=\"MIDIbox SEQ V4+\" make upload"; \
+	  exit 1; \
+	fi
+	@if [ ! -d ci/tests/device ]; then \
+	  echo "ERROR: this application has no device tests (ci/tests/device), which do the upload"; \
+	  exit 1; \
+	fi
+	$(MIOS32_PATH)/bin/ci_run_tests.sh --level device .
+
+# compiler, flags and sources for editors (bin/vscode_intellisense.sh writes
+# compile_commands.json from it, e.g. for IntelliSense of VS Code)
+#   make -s print_compile_info
+# $(info) prints the flags unchanged (e.g. -DMIOS32_BOARD_STR=\"...\"); the
+# sources are relative to the application folder or absolute
+.PHONY: print_compile_info
+print_compile_info:
+	$(info CC=$(CC))
+	$(info CPP=$(CPP))
+	$(info CFLAGS=$(CFLAGS) -mthumb)
+	$(info CPPFLAGS=$(CPPFLAGS) -mthumb)
+	$(info C_SOURCE=$(THUMB_SOURCE) $(ARM_SOURCE))
+	$(info CPP_SOURCE=$(THUMB_CPP_SOURCE) $(ARM_CPP_SOURCE))
+	@:
+
+# review of the application in review/ (purpose, memory, architecture as infographics)
+#   make review          show the pre-generated review, no AI needed (REVIEW_OPEN=0: text only)
+#   make gen_review      update the measured part (builds all cores, runs all tests, no AI, cheap)
+#   make gen_review_all  also let an AI agent rewrite the texts and infographics in review/ai
+#                        (costly, on demand; agent: MIOS32_AI_CMD, see $(MIOS32_PATH)/bin/review_gen.sh)
+.PHONY: review gen_review gen_review_all
+review:
+	@$(MIOS32_PATH)/bin/review_show.sh .
+gen_review:
+	@$(MIOS32_PATH)/bin/review_gen.sh .
+gen_review_all:
+	@$(MIOS32_PATH)/bin/review_gen.sh --all .
 
 
 # for use with graphviz and egypt

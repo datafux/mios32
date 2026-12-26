@@ -1,0 +1,70 @@
+# Tests of MIDIbox SEQ V4
+
+Run them before you commit a change:
+
+```
+source ../../../source_me_MBHP_CORE_STM32F4   # in bash, from this application folder
+make test          # compile tests: MBHP_CORE_STM32F4 (V4+) and MBHP_CORE_LPC17
+make test-all      # also MBHP_CORE_STM32 (STM32F103), e.g. before a release
+make test-virtual  # virtual prototype: the firmware in the Renode emulator
+make test-device   # physical device via MIOS Studio (set MIOS32_TEST_DEVICE)
+make upload        # the same: quick upload of a code change to the MIDIbox
+```
+
+Requirements: bash, perl, make and the Arm GNU Toolchain 12.3.Rel1
+(`arm-none-eabi-*`) in PATH; for `make test-virtual` also python3 and curl
+(Renode is installed on the first run, see `etc/renode/README.md` in the
+repository root). The builds are done in a temporary folder;
+`project.hex` and `project_build/` of this folder are not touched.
+A change in `core/` affects MIDIbox SEQ V4 Lite as well: run `make test` in
+`../midibox_seq_v4_lite` too.
+
+## Tests
+
+| Level | Test | Checks | Fails when |
+|---|---|---|---|
+| compile | `tests/compile/memcheck.sh` | Builds the application per core and compares flash, RAM and the number of compiler warnings with `memusage_baseline.txt`; prints the static task stack estimates | a build fails, flash or RAM grew, or there are new compiler warnings |
+| compile | `tests/compile/static_check.sh` | Builds the application per core and compares each compiler warning of the make output (file, `-W` option and message, without the line number) with `static_check_baseline.txt` | a build fails, or a warning isn't in the baseline (also if another one is gone, so the number stays the same) |
+| virtual | `tests/virtual/boot.sh` | Boots the MBHP_CORE_STM32F4 firmware in Renode with an empty FAT16 SD card: boot message on the LCD, SD card mounted, edit page, the terminal command `help` (debug SysEx at MIDI IN1, like MIOS Studio) prints the help page at MIDI OUT1, PLAY button sends MIDI Start and MIDI clock (140 BPM) at MIDI OUT1, 16 steps of the default pattern play 4 notes (C-3 on steps 1, 5, 9, 13; taken from `SEQ_MIDI_OUT_Send()`, since the track port is USB) | the LCD text, the terminal answer or the MIDI output differ, or the firmware hangs |
+| virtual | `tests/virtual/songpos.sh` | Sends MIDI Start, Continue, clock and song position (F2) to MIDI IN1: F2 is ignored in Master mode, Start cancels a pending F2, Continue starts exactly at the song position, with the right position in the measure and without losing clocks; Stop within a clock and Continue doesn't lose ticks; the Start/Continue/Stop events at MIDI OUT1 | the played ticks (`SEQ_CORE_Tick()`), the reference step or the forwarded events differ |
+| virtual | `tests/virtual/songmode.sh` | Song position (F2) in song mode: plays 6 songs (loops, jumps, mutes, guide tracks, long measures, jump to another song) from the beginning with an external MIDI clock, then goes to the same positions with F2 and Continue. The songs and the SD card image with patterns of different lengths come from `bin/songmode.py` | song step, loop counters, guide track, mutes, reference steps, patterns or the track steps differ from playback |
+| virtual | `tests/virtual/clock.sh` | Slave mode: the master sends MIDI Start and clocks at MIDI IN1 without clocks before, then changes the tempo: the ticks are evenly distributed between two clocks, the port delay follows the tempo | the times of the played ticks (`SEQ_CORE_Tick()`) or the port delays (`SEQ_MIDI_OUT_DelaySet()`) differ |
+| device | `tests/device/boot.sh` | Queries the MIDIbox at `MIOS32_TEST_DEVICE`, builds `project.hex` for its core, uploads it with MIOS Studio (batch mode), checks the boot message of the query and the help page of the terminal command `help` | the core doesn't answer, the upload fails, the core runs another firmware, or the help page is missing |
+| device | (planned) | terminal `system`/`memory` (minimum free heap), real stack use of the tasks (SEQ-TODO-1) | |
+
+The device test replaces the firmware of the connected MIDIbox by the build
+of the working copy. It needs MIOS Studio (`bin/device_lib.sh` in the
+repository root finds it) and is skipped without `MIOS32_TEST_DEVICE`:
+
+```
+MIOS32_TEST_DEVICE="MIDIbox SEQ V4+" make test-device
+```
+
+`make upload` runs the same test: a quick way to bring a code change onto
+the MIDIbox. It stops with a hint if `MIOS32_TEST_DEVICE` isn't set. Tip:
+`export MIOS32_TEST_DEVICE="MIDIbox SEQ V4+"` in your shell.
+
+Nothing is uploaded if the device is another board (MBHP_CORE_*). Another
+application for the same board is replaced, e.g. MIDIbox SEQ V4 Lite.
+
+The virtual prototype is described in `etc/renode/README.md`, more device
+tests are planned in `.github/instructions/mios32.todo.instructions.md`
+(MIOS32-TODO-3) in the repository root.
+
+## Files
+
+- `ci.cfg`: cores, the tasks and the function-pointer calls for the stack
+  estimate (also used by V4 Lite)
+- `memusage_baseline.txt`: values of the last agreed state. Update it only
+  for an intended change, with
+  `bin/ci_memcheck.sh --all-cores --update apps/sequencers/midibox_seq_v4`
+  (from the repository root), and give the reason in the commit message.
+- `static_check_baseline.txt`: the accepted compiler warnings (almost all in
+  MIOS32 drivers and modules). Fix a new warning; accept it only for a good
+  reason, with
+  `bin/ci_static_check.sh --all-cores --update apps/sequencers/midibox_seq_v4`,
+  and give the reason in the commit message.
+- `tests/<level>/`: the tests, `bin/`: helper scripts of these tests
+
+How the tests work and how to add one: `bin/ci_run_tests.sh` and the skill
+`.claude/skills/app-tests/SKILL.md` in the repository root.

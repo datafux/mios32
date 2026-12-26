@@ -1,0 +1,121 @@
+---
+applyTo: "**/ci/**,bin/**,etc/renode/**,.github/workflows/**"
+description: "Open TODOs for all MIOS32 applications: test infrastructure that is planned but not built yet"
+---
+
+# MIOS32: open TODOs
+
+Same format and rules as the application TODO lists (see
+`.github/instructions/README.md`, "TODO lists"). Each entry is a plan,
+not a finished feature. Whoever builds it has to check that it works and
+record the result here. Assistants: don't start an entry unless the
+maintainer asks.
+
+## Test levels
+
+Tests of an application are in `ci/tests/<level>/*.sh` and run with
+`bin/ci_run_tests.sh --level <level>` (skill `app-tests`):
+
+| Level | Make target | Needs | Status |
+|---|---|---|---|
+| `compile` | `make test`, `make test-all` | ARM toolchain | in use: build, flash/RAM, compiler warnings, stack estimate (`bin/ci_memcheck.sh`); static check of each compiler warning (`bin/ci_static_check.sh`, MIOS32-TODO-1) |
+| `virtual` | `make test-virtual` | Renode (`bin/renode_get.sh`) | in use for MBHP_CORE_STM32F4 (`etc/renode/README.md`); extensions: MIOS32-TODO-2 |
+| `device` | `make test-device` | a MIDIbox via USB MIDI, MIOS Studio (`bin/device_lib.sh`), `MIOS32_TEST_DEVICE` | in use for MIDIbox SEQ V4 (MacOS); extensions: MIOS32-TODO-3 |
+
+GitHub CI runs the `compile` and `virtual` levels.
+
+---
+
+## MIOS32-TODO-1: static checks in the compile level
+
+- **Status:** in use for MIDIbox SEQ V4 and V4 Lite since 2026-12-19. Open:
+  the other applications.
+- **Affected:** all applications with `ci/tests/compile`
+- **Done:** `bin/ci_static_check.sh` (behind
+  `ci/tests/compile/static_check.sh`) builds the application and compares
+  every compiler warning of the make output with
+  `ci/static_check_baseline.txt`; a new warning fails, even if the total stays
+  the same. No extra tool (cppcheck, clang analyzer): maintainer decision,
+  the check uses the make output only. Described in "Static check" of
+  `mios32.instructions.md`.
+- **Extensions (open):** the other applications with `ci/tests/compile`:
+  copy `ci/tests/compile/static_check.sh` of MIDIbox SEQ
+  V4, create the baseline with `bin/ci_static_check.sh --all-cores --update
+  <app-dir>`, describe the test in `ci/README.md`.
+- **Test name:** `ci/tests/compile/static_check.sh` (expected by the review
+  checklist).
+
+---
+
+## MIOS32-TODO-2: virtual prototype for tests without hardware
+
+- **Status:** in use for MBHP_CORE_STM32F4 since 2026-12-19 (Renode; QEMU
+  isn't considered, by the maintainer's decision). Open: the extensions below.
+- **Affected:** all applications; first MIDIbox SEQ V4
+- **Done:** `make test-virtual` runs the original `project.elf` in Renode
+  (`etc/renode/`, `bin/renode_get.sh`, `bin/renode_lib.sh`,
+  `bin/mkfatimg.py`) on macOS and Linux and in GitHub CI. Models: SRIO chain
+  (buttons, LEDs, 8x8 button matrix), SD card with FAT16 image, MIDI
+  IN1/OUT1. Tests:
+  `apps/tutorials/001_forwarding_midi/ci/tests/virtual/boot.sh`,
+  `apps/sequencers/midibox_seq_v4/ci/tests/virtual/boot.sh` (boot message,
+  SD card, terminal command `help`, PLAY button, MIDI clock, 4 notes in 16
+  steps) and
+  `apps/sequencers/midibox_seq_v4_lite/ci/tests/virtual/boot.sh` (button/LED
+  matrix, terminal command `help`, SD card auto-format, 4 steps entered with
+  GP buttons, PLAY, MIDI clock, 4 notes),
+  `bootloader/updater/ci/tests/virtual/boot.sh` (bootloader check; update of
+  a damaged bootloader with Renode's flash controller; `store`). The terminal check (since
+  2026-12-19, `renode_terminal_cmd`/`renode_terminal_out`) is the
+  precondition for uploads to a physical device by AI assistants (skill
+  `device-upload`).
+  Details and limits:
+  `etc/renode/README.md`.
+- **Extensions (open):**
+  1. SEQ V4: more tests (page changes with buttons and encoders, a session
+     with patterns on the SD card image, MIDI notes at OUT1 with a track
+     port set to OUT1, MBSEQ_HW.V4 with the LED assignment).
+  2. Encoders (rotary encoders on DIN pins) as functions of the SRIO model.
+  3. Windows host (Renode has a Windows package; `bin/renode_get.sh` doesn't
+     support it yet).
+  4. MBHP_CORE_LPC17: a Renode platform for the LPC1769 (Renode has no
+     ready model), or accept that virtual tests cover the STM32F4 only.
+  5. USB MIDI (no model in Renode) and a display model (the tests read the
+     LCD buffer in RAM instead).
+- **Test name:** `ci/tests/virtual/boot.sh` (expected by the review
+  checklist, see skill `gen-review`).
+
+---
+
+## MIOS32-TODO-3: tests with a physical device
+
+- **Status:** in use for MIDIbox SEQ V4 and V4 Lite since 2026-12-19 (MacOS).
+  Open: the extensions below.
+- **Affected:** all applications; first MIDIbox SEQ V4 on MBHP_CORE_STM32F4
+- **Background:** some properties can only be verified on hardware: real
+  stack and heap use, timing, SD card, USB MIDI (see SEQ-TODO-1).
+- **Done:** `bin/device_lib.sh` runs the installed MIOS Studio in batch mode
+  (query, upload, terminal commands) with the MIDI port
+  `MIOS32_TEST_DEVICE`; the tests skip (77) without it or without MIOS
+  Studio. `apps/sequencers/midibox_seq_v4/ci/tests/device/boot.sh`: query,
+  build and upload of `project.hex` for the core of the device, boot message
+  after the upload, terminal `help`; `apps/sequencers/midibox_seq_v4_lite`
+  sources the same test; `bootloader/updater/ci/tests/device/boot.sh`
+  checks the updater's result after the upload (`device_upload ...
+  --wait=15`). `device_upload` checks the board. Device tests
+  never run in GitHub CI: the workflow runs only `compile` and `virtual`,
+  and `device_check` skips them if `GITHUB_ACTIONS=true`.
+- **Extensions (open):**
+  1. SEQ V4: terminal `system` and `memory` (minimum free heap above a
+     limit), real stack use of the tasks (SEQ-TODO-1).
+  2. Device tests for other applications (copy `boot.sh`, adapt the
+     expected terminal output).
+  3. Linux (`MIOS_Studio` in PATH, `xvfb-run`) and Windows (Git Bash with a
+     Windows console) are untested.
+  4. A self-hosted GitHub runner with a MIDIbox, if wanted (then
+     `device_check` of `bin/device_lib.sh` must allow it: today it skips all
+     device tests if `GITHUB_ACTIONS=true`).
+- **Cost:** none on the target, unless an application needs new terminal
+  commands. Those cost flash and must be agreed first.
+- **Test name:** `ci/tests/device/boot.sh` (expected by the review
+  checklist).

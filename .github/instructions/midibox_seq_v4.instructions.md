@@ -1,0 +1,205 @@
+---
+applyTo: "apps/sequencers/midibox_seq_v4/**,apps/sequencers/midibox_seq_v4_lite/**"
+description: "MIDIbox SEQ V4 / V4+ / V4 Lite: architecture, data model, tasks, storage, variants, memory status and known findings"
+---
+
+# MIDIbox SEQ V4 knowledge
+
+Application-specific facts. General MIOS32 facts are in `mios32.instructions.md`.
+
+## Variants
+
+| Variant | How it's selected | Notes |
+|---|---|---|
+| V4 | default on STM32F103 and LPC1769 | full front panel, 2 × 2×40 LCD |
+| V4+ | `MBSEQV4P`, defined automatically on STM32F4 in `mios32/mios32_config.h` | bigger task stacks (2100) and heap (20 KB), extended event handling (`SEQ_LAYER_GetEventsPlus`, up to 83 events per step) |
+| V4 Lite | separate app `apps/sequencers/midibox_seq_v4_lite`, defines `MBSEQV4L` | reuses most of `../midibox_seq_v4/core` plus its own `seq_ui*.c` and `seq_hwcfg.c`; about 120 `#ifdef MBSEQV4L` in the shared core |
+| Emulation | `macos/` (maintained), `ipad/` and `gnustep/` (outdated, e.g. `seq_tpd.c` missing) | same core, Cocoa tasks |
+
+V4 Lite has no LCD. Its buttons and LEDs are an 8x8 matrix (`seq_blm8x8.c`:
+rows at DOUT SR1, buttons at DIN SR1, LEDs at DOUT SR2). As long as no
+`MBSEQ_HW.V4L` was read, the pins of SR5..8 are mirrored
+(`APP_SEQ_BLM8X8_NotifyToggle()`, `SEQ_LED_PinSet()`), e.g. PLAY (SR5 pin 7)
+is matrix button 32. Its default pattern is empty: the note tracks start in
+Combined mode without gates (live/step recording), the GP buttons toggle the
+16th steps of G1T1. The virtual test `ci/tests/virtual/boot.sh` relies on this.
+On an empty SD card V4 Lite (only) creates the session DEF_V4L automatically
+(`SEQ_TASK_Period1S()` in `core/app.c`, `SEQ_FILE_Format()`); this takes some
+seconds, and the buttons don't react meanwhile (Renode: 6.4 s to 9.4 s after
+the start). Its virtual test therefore presses the buttons at 11 s.
+
+A new source file must be added to `Makefile` (`THUMB_SOURCE`), to the V4 Lite
+`Makefile` if it is shared, and to the macOS Xcode project.
+
+The version is set in `mios32/mios32_config.h` (`MIOS32_LCD_BOOT_MSG_LINE1`).
+Changes are documented in `CHANGELOG.md`; its end holds the feature wishlist.
+The review (`make review`) is in `review/`.
+
+## Runtime structure
+
+`core/app.c` connects the MIOS32 hooks to the `SEQ_*` modules. `mios32/tasks.c`
+creates the application tasks and five recursive mutexes (SD card, MIDI IN,
+MIDI OUT, LCD, J16):
+
+| Task | Priority | Work |
+|---|---|---|
+| `TASK_MIDI` → `SEQ_TASK_MIDI` | +4, every 1 ms | holds MIDI OUT mutex; `SEQ_CORE_Handler()`, `SEQ_MIDI_OUT_Handler()`, `SEQ_CV_Update()` |
+| `TASK_Period1mS` → `SEQ_TASK_Period1mS` | +2 | pattern switch (not synced), fast LEDs, menu timers, BPM sweep, BLM/BLM8x8 button scan |
+| `TASK_Period1mS_LowPrio` | +2, `vTaskDelay` | LCD and LED redraw via page callbacks, TPD, MIDI monitor; every 1000 iterations `SEQ_TASK_Period1S`: SD card detection, session load, deferred format/backup/save-all (`seq_ui_*_req` flags) |
+| uIP task (`modules/uip_task_standard`) | +3 | Ethernet/OSC; also started on V4 Lite (uses V4's `tasks.c`) |
+
+Plus the MIOS32 `TASK_Hooks` (buttons, encoders) and `TASK_MIDI_Hooks` (MIDI in, SysEx).
+
+Input paths:
+- buttons → `APP_DIN_NotifyToggle` → `SEQ_UI_Button_Handler` → page callback
+- encoders → `APP_ENC_NotifyChange` → `SEQ_UI_Encoder_Handler` → page callback
+- MIDI → `APP_MIDI_NotifyPackage` → BLM scalar master, or remote UI
+  (`SEQ_UI_REMOTE_MIDI_Receive`), else router + `SEQ_MIDI_IN_Receive`
+  (transposer/arp busses, record, live, page MIDI-in callback)
+- MIDI clock bytes go directly to `SEQ_BPM_NotifyMIDIRx` (direct Rx callback)
+
+## Sequencer engine (`core/seq_core.c`)
+
+- 384 ppqn; a 16th note is 96 ticks; MIDI clock every 16 ticks.
+- `SEQ_CORE_Handler` handles start/stop/continue/song-position requests from
+  `SEQ_BPM` (shared module `modules/sequencer`). It processes all due ticks
+  and may prefetch ticks ahead (pattern switch margin, negative port delays).
+- `SEQ_CORE_Tick` per track: clock divider → direction and step progression
+  (`SEQ_CORE_NextStep`) → `SEQ_LAYER_GetEvents` → effects chain
+  **Robotize → Transpose/Arp → Humanize → LFO → Groove → Force-to-Scale → Limit**
+  → `SEQ_CORE_ScheduleEvent` (roll, echo, delay, Fx MIDI channels) →
+  `SEQ_MIDI_OUT` timestamped queue (256 events).
+- Pattern/song changes happen at tick `96 − pre_ticks` of the last step
+  (`seq_core_pattern_switch_margin_ms`).
+
+## Data model
+
+- 4 groups × 4 tracks = 16 tracks; group g owns tracks 4g..4g+3.
+- `seq_core_trk[16]`: runtime state. `seq_cc_trk[16]`: track configuration.
+- `seq_par_layer_value[16][1024]` (16 KB) and `seq_trg_layer_value[16][256]`
+  (4 KB), partitioned per track as steps × layers × instruments
+  (e.g. 64 steps × 16 layers or 256 × 4).
+- Every track setting is a "CC" `0x00–0x90` (`seq_cc.h`, `SEQ_CC_Set/Get`), used by
+  the UI, MIDI remote, SysEx and the bank file format. Robotize CCs
+  `0x80–0x90` are **not stored** in bank files.
+
+## UI (`core/seq_ui*.c`, 53 files, about half of all code)
+
+`SEQ_UI_PageSet()` clears all callbacks inside a critical section, then the
+page's `*_Init()` installs its button, encoder, LED, LCD, exit, MIDI-in and
+delayed-action callbacks. The page table is in `seq_ui_pages.c` (58 entries).
+Button and LED wiring is configured at runtime from `MBSEQ_HW.V4`
+(`seq_file_hw.c`, examples in `hwcfg/`).
+
+## Storage (`core/seq_file*.c`)
+
+- Session folder `/SESSIONS/<name>/`: `MBSEQ_B1..B4.V4` (pattern banks, 64
+  fixed-size slots, about 384 KB each), `_M` (mixer), `_S` (songs), `_G`
+  (grooves), `_C` (session config), `_BM` (bookmarks). Outside the session:
+  `MBSEQ_GC.V4` (global config), `MBSEQ_HW.V4` (hardware).
+- Bank files are opened once at session load; header and `file_t` cursor are
+  kept. A pattern read is ReOpen → Seek → read → Close, about 7 ms.
+- `SEQ_FILE_B_PatternPeekName` has a one-entry name cache.
+- `SEQ_PATTERN_Handler` takes the SD mutex, then reads inside
+  `portENTER_CRITICAL()`. In synced mode this happens in `TASK_MIDI`.
+
+## Terminal commands for AI assistants (`ai ...`, since V4.099)
+
+- `TERMINAL_ParseAI()` and the `ai_*` functions in `core/seq_terminal.c`,
+  protocol version `AI_PROTOCOL_VERSION` (`ai v1`): machine-readable
+  `key=value` lines, every reply ends with `#end ok` or `#end error <reason>`
+  (`tools/mios32_terminal --send --end`). Output lines stay below 100
+  characters (`APP_SendDebugMessage`); command lines longer than 99
+  characters are rejected (`SEQ_TERMINAL_Parse()`, overflow marked by
+  `line_ix = STRING_MAX`, no extra RAM).
+- `ai set` and `ai cfg` validate everything before they write; writes use the
+  same functions as the UI (`SEQ_PAR_Set`, `SEQ_TRG_Set`, `SEQ_CC_Set`,
+  `SEQ_LAYER_CopyParLayerPreset` after a layer type change). Not offered:
+  event mode, layer partitioning, MIDI port, mute (latched in the UI).
+- Layer values: `ai_par_format()`/`ai_par_parse()` convert the values of
+  chord1/2, roll, roll2, nth1/2, probability, root and scale into the
+  display-like notation (`A/2`, `3D10`, `4x24`, `Pl4`, `75%`, `C#`, `s3`);
+  plain numbers stay raw values. A notation that results in the raw value 0
+  (off) is rejected. chord3 is limited to `SEQ_CHORD_NumGet(2)-1`:
+  `SEQ_CHORD_NoteGet()` doesn't check the chord3 index.
+- `ai cfg` keys of the MODE/DIRECTION/DIVIDER pages are in the table
+  `ai_cfg_keys[]` (same `ai_fx_key_t` conversion as `ai fx`); `ai cfg`
+  writes every key masked (`cc_mask[]`) so flag keys and `step_ticks`/
+  `triplets` in one command don't overwrite each other. `semitones=` is
+  split like `seq_ui_trktran.c` (octave and semitones -8..7, -104..87).
+- `ai fx` is table-driven (`ai_fx_keys[]`: CC, bit mask, conversion kind);
+  add a key there, its output and parsing follow. `ai global` sets the tempo
+  like the BPM page (`seq_core_bpm_preset_tempo[]` + `SEQ_CORE_BPM_Update()`)
+  and the global scale, but never sets `ui_store_file_required` (no SD
+  write). The undo buffer covers CCs 0..127: robotize (CCs 0x80+) and the
+  globals are not restored by `ai undo`.
+- `ai begin`/`ai undo` use the undo buffer of the UTIL page
+  (`SEQ_UI_UTIL_UndoUpdate()`, `SEQ_UI_UTIL_UndoTrack()`, which restores the
+  CCs regardless of the option `PASTE_CLR_ALL`); not available on LPC17
+  (`UNDO_ENABLED 0`) and V4 Lite (undo via SD card files).
+- The procedure for assistants is the skill `seq-compose` in this app
+  folder (`.claude/skills/seq-compose/SKILL.md`). Change it together with
+  the protocol, and raise `AI_PROTOCOL_VERSION` on incompatible changes.
+
+## Memory status quo (2026-12-18, V4.098, toolchain 12.3.Rel1)
+
+Exact values: `ci/memusage_baseline.txt` in both app folders. Check with
+`make test` in each app folder (tests: `ci/tests`, see `ci/README.md`).
+
+| Build | Flash free | RAM free |
+|---|---|---|
+| V4, STM32F103 | 101.7 KB | 4.7 KB |
+| V4, LPC1769 | 108.3 KB | 0.4 KB main, 1.4 KB AHB |
+| V4+, STM32F407 | 550 KB | 55 KB, CCM RAM 64 KB unused |
+| V4 Lite, STM32F103 / LPC1769 / STM32F407 | 260 / 266 / 712 KB | 8.8 / 3.1 / 68 KB |
+
+The unused 64 KB of CCM RAM on the STM32F4 is the first choice for V4+-only buffers (no DMA access).
+
+## Known findings (captured, not fixed; decide with the maintainer)
+
+Proposed fixes that still have to be tried are in
+`midibox_seq_v4.todo.instructions.md` (SEQ-TODO-1: V4+ stacks, SEQ-TODO-2:
+V4 Lite on STM32F4, SEQ-TODO-3: disk operations outside of the UI callbacks).
+
+Stack figures are static upper bounds of `ci_memcheck.sh` (`avstack.pl` with
+the call edges of `ci/ci.cfg`), judged on MBHP_CORE_STM32F4, the core
+with the highest priority. They exceed the configured sizes, partly through paths
+that can't occur together; check them with `avstack.pl --path <task>`.
+Bytes, configured size in brackets:
+
+| Task | V4+ (F4) | V4+ without debug output | V4 Lite (F4) | V4 Lite without debug output |
+|---|---|---|---|---|
+| `TASK_Hooks` | 2732 (2100) | 2308 | 1624 (1000) | 1040 |
+| `TASK_MIDI_Hooks` | 2880 (2100) | 2456 | 2080 (1200) | 1604 |
+| `TASK_MIDI` | 2368 (2100) | 1944 | 1828 (1400) | 1352 |
+| `TASK_Period1mS` | 2748 (2100) | 2324 | 1760 (1400) | 1284 |
+| `TASK_Period1mS_LowPrio` | 2124 (1400) | 1568 | 1968 (1400) | 1512 |
+| uIP task | 1116 (2100) | 544 | 1116 (512) | 544 |
+
+("without debug output" = `MIOS32_MIDI_SendDebug*` and `APP_SendDebugMessage`
+treated as leaf, +64 for the context switch.) On MBHP_CORE_STM32
+(STM32F103) and MBHP_CORE_LPC17 (V4 with 1000/1400 byte stacks, e.g.
+`TASK_Hooks` 2188 vs 1000; the LPC1769 is within ±16 bytes of the STM32F103)
+the worst case is accepted by the maintainer: few users still use the
+STM32F103, and the LPC1769 has only 0.4 KB RAM left.
+
+- **V4 `TASK_Hooks` (and via remote/BLM buttons `TASK_MIDI_Hooks`,
+  `TASK_Period1mS`)**: the disk page runs SD operations and the MIDI file
+  export directly in the button/encoder callback (`seq_ui_disk.c`
+  `Button_Handler` tail-calls `Encoder_Handler` → `DoMfExport` →
+  `SEQ_MIDEXP_GenerateFile`, which runs the sequencer core). Confirm on
+  hardware with the terminal `memory` command. The maintainer's own stack
+  test (comment in `mios32_config.h`): store a preset pattern in the
+  Event → Presets page; a too-small stack ends in a hard fault.
+- `SEQ_FILE_CreateBackup` (`TASK_Period1mS_LowPrio`) calls the LCD handler
+  of the current page, which can store files itself.
+- Paths that are statically possible but likely infeasible, still part of
+  the estimates (decide with the maintainer before adding `!func` lines):
+  MIDI export → pattern change → mixer → MIDI-IN loopback → recording →
+  MIDI out → OSC → `uip_process` → DHCP app call → `OSC_SERVER_Init`.
+- `APP_SendDebugMessage` (`app.c`): for format strings over 100 characters,
+  an uninitialised buffer is sent; `vsprintf` has no length limit.
+- Synced pattern changes do SD reads in the highest-priority task with
+  interrupts masked, which can cause MIDI jitter on slow cards.
+- `SEQ_PATTERN_PeekPatternsOfGroup()` (new) has no callers yet. It does 8
+  uncached SD seeks per call, so cache its bitmask if it's used per redraw.

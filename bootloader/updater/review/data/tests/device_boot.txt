@@ -1,0 +1,1 @@
+MIOS32_TEST_DEVICE isn't set (part of the MIDI port name of the device), skipped
