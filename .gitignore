@@ -58,3 +58,4 @@ cmake-build-debug
 
 # OSX
 .DS_Store
+/apps/sequencers/midibox_seq_v4/.cache/
