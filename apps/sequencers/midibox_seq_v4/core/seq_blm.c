@@ -19,6 +19,7 @@
 #include "tasks.h"
 
 #include <blm_scalar_master.h>
+#include <stdint.h>
 
 #include "seq_blm.h"
 #include "seq_ui.h"
@@ -58,7 +59,7 @@
 /*   BLM_MODE_PATTERNS, */
 /*   BLM_MODE_KEYBOARD, */
 /*   BLM_MODE_303, */
-/*   BLM_MODE_KEYBOARD_ALT, */
+/*   BLM_MODE_AKAI, */
 /* } blm_mode_t; */
 
 
@@ -75,7 +76,7 @@ typedef enum {
   BLM_SELECTION_PATTERNS,
   BLM_SELECTION_KEYBOARD,
   BLM_SELECTION_303,
-  BLM_SELECTION_KEYBOARD_ALT,
+  BLM_SELECTION_AKAI,
 } blm_selection_t;
 
 
@@ -145,7 +146,7 @@ static const blm_selection_t mode_selections_16rows[16] = {
   BLM_SELECTION_NONE,
   BLM_SELECTION_NONE,
   BLM_SELECTION_NONE,
-  BLM_SELECTION_KEYBOARD_ALT,
+  BLM_SELECTION_AKAI,
   BLM_SELECTION_303,
   BLM_SELECTION_KEYBOARD,
   BLM_SELECTION_PATTERNS,
@@ -154,6 +155,26 @@ static const blm_selection_t mode_selections_16rows[16] = {
   BLM_SELECTION_ALT
 };
 
+// Diskrete Length-Werte in Ticks: Index 0 = unten (Reihe 15), Index 15 = oben (Reihe 0)
+// Müssen Wert-1 sein. Warum??
+static const u8 blm_length_table[16] = {
+  5,   // Reihe 15:
+  11,  // Reihe 14: 12.4%
+  17,  // Reihe 13:
+  23,  // Reihe 12: 25% gate 16th-note staccato
+  29,  // Reihe 11:
+  35,  // Reihe 10: 37.5%
+  41,  // Reihe 9:
+  47,  // Reihe 8: 50% gate (standart 8th-note)
+  53,  // Reihe 7:
+  59,  // Reihe 6: 62.5%
+  65,  // Reihe 5:
+  71,  // Reihe 4: 75% gate
+  77,  // Reihe 3:
+  83,  // Reihe 2: 87.5 %
+  89,  // Reihe 1:
+  95   // Reihe 0: 100% (oben): Glide
+};
 
 /////////////////////////////////////////////////////////////////////////////
 // Initialisation
@@ -216,7 +237,7 @@ static s32 SEQ_BLM_LED_UpdateGridMode(void)
 
 
   ///////////////////////////////////////////////////////////////////////////
-  // green LEDs: display pattern    
+  // green LEDs: display pattern
   // red LEDs: used in parameter view
   ///////////////////////////////////////////////////////////////////////////
   if( event_mode == SEQ_EVENT_MODE_Drum ) {
@@ -241,7 +262,7 @@ static s32 SEQ_BLM_LED_UpdateGridMode(void)
 	row_offset = ui_selected_instrument & 0xf8;
       BLM_SCALAR_MASTER_RowOffsetSet(0, row_offset);
     }
-  } else {
+  } else { 
 #if 0
     u8 num_layers = SEQ_TRG_NumLayersGet(visible_track);
     u16 step16 = 16*ui_selected_step_view;
@@ -279,10 +300,10 @@ static s32 SEQ_BLM_LED_UpdateGridMode(void)
 	    blm_scalar_master_leds_green[i] = 0x0000;
 	  }
 	}
-      } else {
+      } else { //number of rows > 8
 	int i;
 	for(i=0; i<BLM_SCALAR_MASTER_NUM_COLUMNS; ++i, ++step) {
-	  if( SEQ_TRG_GateGet(visible_track, step, 0) ) {
+	  if( SEQ_TRG_GateGet(visible_track, step, 0) ) { //only show par layer of active steps
 	    u8 par = (SEQ_PAR_Get(visible_track, step, ui_selected_par_layer, instrument) >> 3) & 0x0f;
 	    blm_scalar_master_leds_green[i] = (0xffff8000 >> par) & 0xfff8;
 	    blm_scalar_master_leds_red[i] = (0xffff8000 >> par) & 0x00ff;
@@ -291,7 +312,7 @@ static s32 SEQ_BLM_LED_UpdateGridMode(void)
 	  }
 	}
       }
-    } else {
+    } else { //par_layer Note
       u8 use_scale = seq_blm_options.ALWAYS_USE_FTS ? 1 : tcc->trkmode_flags.FORCE_SCALE;
 
       u8 instrument = 0;
@@ -320,7 +341,7 @@ static s32 SEQ_BLM_LED_UpdateGridMode(void)
 	    int par_layer;
 	    for(par_layer=0; par_layer<num_p_layers; ++par_layer) {
 	      seq_par_layer_type_t par_type = layer_type[par_layer];
-	      if( (par_type == SEQ_PAR_Type_Note) ) {
+	      if( par_type == SEQ_PAR_Type_Note) {
 		u8 stored_note = SEQ_PAR_Get(visible_track, step, par_layer, instrument);
 		if( stored_note >= note && stored_note < next_note )
 		  pattern |= (1 << (num_rows-1-note_ix));
@@ -422,11 +443,11 @@ static s32 SEQ_BLM_BUTTON_GP_GridMode(u8 button_row, u8 button_column, u8 depres
 
     if( num_rows <= 4 ) {
       if( button_row >= 4 )
-	return 0; // invalid channel
+        return 0; // invalid channel
       ui_selected_instrument = (ui_selected_instrument & 0xfc) + button_row;
     } else if( num_rows <= 8 ) {
       if( button_row >= 8 )
-	return 0; // invalid channel
+        return 0; // invalid channel
       ui_selected_instrument = (ui_selected_instrument & 0xf8) + button_row;
     } else {
       ui_selected_instrument = button_row;
@@ -445,19 +466,23 @@ static s32 SEQ_BLM_BUTTON_GP_GridMode(u8 button_row, u8 button_column, u8 depres
     // branch depending on parameter layer type
     if( (seq_par_layer_type_t)tcc->lay_const[ui_selected_par_layer] != SEQ_PAR_Type_Note ) {
       if( button_row < 16 ) {
-	ui_selected_step = 16*ui_selected_step_view + button_column;
-	u8 par = 1;;
-	if( num_rows <= 8 ) {
-	  par = (((7-button_row) << 4) + 4) & 0x7f;
-	} else {
-	  par = (((15-button_row) << 3) + 4) & 0x7f;
-	}
-	SEQ_PAR_Set(visible_track, ui_selected_step, ui_selected_par_layer, instrument, par);
+        ui_selected_step = 16*ui_selected_step_view + button_column;
+        u8 par = 1;;
+        if( num_rows <= 8 ) {
+          par = (((7-button_row) << 4) + 4) & 0x7f;
+        } else {
+          if( (seq_par_layer_type_t)tcc->lay_const[ui_selected_par_layer] == SEQ_PAR_Type_Length ) {
+            par = blm_length_table[15 - button_row];
+          } else {
+            par = (((15 - button_row) << 3) + 4) & 0x7f;
+          }
+        }
+        SEQ_PAR_Set(visible_track, ui_selected_step, ui_selected_par_layer, instrument, par);
 
-	if( tcc->event_mode == SEQ_EVENT_MODE_CC ) {
-	  // enable gate in any case (or should we disable it if CC value is 0 or button pressed twice?)
-	  SEQ_TRG_GateSet(visible_track, ui_selected_step, instrument, 1);
-	}
+        if( tcc->event_mode == SEQ_EVENT_MODE_CC ) {
+          // enable gate in any case (or should we disable it if CC value is 0 or button pressed twice?)
+          SEQ_TRG_GateSet(visible_track, ui_selected_step, instrument, 1);
+        }
       }
     } else {
       u8 use_scale = seq_blm_options.ALWAYS_USE_FTS ? 1 : tcc->trkmode_flags.FORCE_SCALE;
@@ -546,6 +571,147 @@ static s32 SEQ_BLM_BUTTON_GP_GridMode(u8 button_row, u8 button_column, u8 depres
 	}
       }
     }
+  }
+
+  return 0; // no error
+}
+
+
+/////////////////////////////////////////////////////////////////////////////
+// LED Update/Button Handler for Akai Mode
+/////////////////////////////////////////////////////////////////////////////
+static s32 SEQ_BLM_LED_UpdateAkaiMode(void)
+{
+  u8 visible_track = SEQ_UI_VisibleTrackGet();
+  u8 event_mode = SEQ_CC_Get(visible_track, SEQ_CC_MIDI_EVENT_MODE);
+
+  // Fallback to Grid Mode
+  if( event_mode != SEQ_EVENT_MODE_Drum)
+    return SEQ_BLM_LED_UpdateGridMode();
+
+  ///////////////////////////////////////////////////////////////////////////
+  // green LEDs: display vel_coarse
+  // red LEDs: display vel_fine and gate
+  ///////////////////////////////////////////////////////////////////////////
+  BLM_SCALAR_MASTER_RotateViewSet(0, 1);
+
+  int step = 16*ui_selected_step_view;
+  int i;
+  for (i = 0; i < BLM_SCALAR_MASTER_NUM_COLUMNS; ++i, ++step) {
+    u16 red_pattern = 0;
+    u16 green_pattern = 0;
+
+    u8 par = SEQ_PAR_Get(visible_track, step, ui_selected_par_layer, ui_selected_instrument);
+    u8 vel_fine = par % 10;
+    if (vel_fine == 0 || vel_fine > 4) {
+      vel_fine = 1;
+    }
+
+    // Zeilen 1 und 2 (button_row 0 und 1): 2-Bit-Wert (vel_fine - 1) anzeigen
+    u8 fine_bits = vel_fine - 1;
+    if (fine_bits & 0x02) {
+      red_pattern |= (1 << 0); // Zeile 1: Bit 1 (0x02)
+    }
+    if (fine_bits & 0x01) {
+      red_pattern |= (1 << 1); // Zeile 2: Bit 0 (0x01)
+    }
+
+    // Row 3 to 15 vel_coarse
+    u8 vel_coarse = par / 10;
+    u8 coarse_row = 14 - vel_coarse;
+    green_pattern |= (1 << coarse_row);
+
+    // Row 16
+    if (SEQ_TRG_GateGet(visible_track, step, ui_selected_instrument)) {
+      red_pattern |= (1 << 15);
+    }
+
+    blm_scalar_master_leds_red[i] = red_pattern;
+    blm_scalar_master_leds_green[i] = green_pattern;
+  }
+
+  ///////////////////////////////////////////////////////////////////////////
+  // red LEDs: display position marker
+  ///////////////////////////////////////////////////////////////////////////
+  u8 sequencer_running = SEQ_BPM_IsRunning();
+  if( sequencer_running ) {
+    int played_step = seq_core_trk[visible_track].step;
+    int step_in_view = played_step % 16;
+    if( (played_step / 16) == ui_selected_step_view ) {
+      if( BLM_SCALAR_MASTER_RotateViewGet(0) ) {
+	      blm_scalar_master_leds_red[step_in_view] = 0xffff;
+	      blm_scalar_master_leds_green[step_in_view] = 0x0000; // disable green LEDs
+      } else {
+	      u16 mask = 1 << step_in_view;
+	      for(i=0; i<BLM_SCALAR_MASTER_NUM_ROWS; ++i) {
+	        blm_scalar_master_leds_red[i] ^= mask;
+	        blm_scalar_master_leds_green[i] &= ~mask; // disable green LEDs
+	      }
+      }
+    }
+  }
+
+  ///////////////////////////////////////////////////////////////////////////
+  // extra LEDs
+  ///////////////////////////////////////////////////////////////////////////
+  if( blm_shift_active || blm_alt_active == 1 ) {
+    blm_scalar_master_leds_extracolumn_green = blm_scalar_master_leds_extracolumn_shift_green;
+    blm_scalar_master_leds_extracolumn_red = blm_scalar_master_leds_extracolumn_shift_red;
+    blm_scalar_master_leds_extrarow_green = 0x0000;
+    blm_scalar_master_leds_extrarow_red = 0x0000;
+  } else {
+    int num_steps = SEQ_TRG_NumStepsGet(visible_track);
+    if( num_steps > 128 )
+      blm_scalar_master_leds_extrarow_green = 1 << ui_selected_step_view;
+    else if( num_steps > 64 )
+      blm_scalar_master_leds_extrarow_green = 3 << (2*ui_selected_step_view);
+    else
+      blm_scalar_master_leds_extrarow_green = 15 << (4*ui_selected_step_view);
+
+    u8 played_step_view = (seq_core_trk[visible_track].step / 16);
+    if( num_steps > 128 )
+      blm_scalar_master_leds_extrarow_red = 1 << played_step_view;
+    else if( num_steps > 64 )
+      blm_scalar_master_leds_extrarow_red = 3 << (2*played_step_view);
+    else
+      blm_scalar_master_leds_extrarow_red = 15 << (4*played_step_view);
+  }
+
+  return 0;
+}
+
+
+static s32 SEQ_BLM_BUTTON_GP_AkaiMode(u8 button_row, u8 button_column, u8 depressed)
+{
+  u8 visible_track = SEQ_UI_VisibleTrackGet();
+  u8 event_mode = SEQ_CC_Get(visible_track, SEQ_CC_MIDI_EVENT_MODE);
+
+  // if not Drum and no Velocity -> handled with Grid Mode
+  if( event_mode != SEQ_EVENT_MODE_Drum)
+    return SEQ_BLM_BUTTON_GP_GridMode(button_row, button_column, depressed);
+
+  if( depressed ) // ignore depressed key
+    return 0;
+
+  ui_selected_step = 16*ui_selected_step_view + button_column;
+
+  if (button_row == 15) { // row 16
+    u8 gate = SEQ_TRG_GateGet(visible_track, ui_selected_step, ui_selected_instrument); // change gate
+    SEQ_TRG_GateSet(visible_track, ui_selected_step, ui_selected_instrument, !gate);
+  } else if (button_row <= 14){
+    u8 par = SEQ_PAR_Get(visible_track, ui_selected_step, ui_selected_par_layer, ui_selected_instrument);
+    u8 vel_coarse = par / 10;
+    u8 vel_fine = par % 10;
+    if (vel_fine == 0 || vel_fine > 4) { // values 0, 5-9 -> 1
+      vel_fine = 1;
+    }
+    if (button_row <= 1) { // row 1 and 2 for fine values xx1 to xx4
+      u8 mask = (button_row == 0)? 0x02 : 0x01; // 10 for row 1, 01 for row 2
+      vel_fine = ((vel_fine - 1) ^ mask) + 1;
+    } else { // row 3 to 15 for coarse values 00x to 12x
+      vel_coarse = 14 - button_row; // values 0 to 12
+    }
+    SEQ_PAR_Set(visible_track, ui_selected_step, ui_selected_par_layer, ui_selected_instrument, (vel_coarse * 10 + vel_fine));
   }
 
   return 0; // no error
@@ -722,30 +888,18 @@ static s32 SEQ_BLM_BUTTON_GP_PatternMode(u8 button_row, u8 button_column, u8 dep
     {
       seq_pattern_t new_pattern = seq_pattern[ui_selected_group];
       new_pattern.pattern = ((button_row&0x3) << 4) | button_column;
-      
-#ifndef MBSEQV4L
+
       s32 status;
       if( (status=SEQ_PATTERN_Save(ui_selected_group, new_pattern)) < 0 ) {
 	SEQ_UI_SDCardErrMsg(2000, status);
       } else {
 	SEQ_UI_Msg(SEQ_UI_MSG_USER_R, 2000, "Pattern saved", "on SD Card!");
       }
-#endif
       // change pattern number directly
       new_pattern.REQ = 0;
       seq_pattern[ui_selected_group] = seq_pattern_req[ui_selected_group] = new_pattern;
     }
 
-#ifdef MBSEQV4L
-    {
-      seq_pattern_t new_pattern = seq_pattern[ui_selected_group+1];
-      new_pattern.pattern = ((button_row&0x3) << 4) | button_column;
-      SEQ_PATTERN_Save(ui_selected_group+1, new_pattern);
-      // change pattern number directly
-      new_pattern.REQ = 0;
-      seq_pattern[ui_selected_group+1] = seq_pattern_req[ui_selected_group+1] = new_pattern;
-    }
-#endif
   } else {
     // change to pattern
     {
@@ -753,16 +907,7 @@ static s32 SEQ_BLM_BUTTON_GP_PatternMode(u8 button_row, u8 button_column, u8 dep
       new_pattern.pattern = ((button_row&0x3) << 4) | button_column;
       SEQ_PATTERN_Change(ui_selected_group, new_pattern, force_immediate_change);
     }
-
-#ifdef MBSEQV4L
-    {
-      seq_pattern_t new_pattern = seq_pattern[ui_selected_group+1];
-      new_pattern.pattern = ((button_row&0x3) << 4) | button_column;
-      SEQ_PATTERN_Change(ui_selected_group+1, new_pattern, force_immediate_change);
-    }
-#endif
   }
-
   return 0; // no error
 }
 
@@ -917,11 +1062,7 @@ static s32 SEQ_BLM_BUTTON_GP_KeyboardMode(u8 button_row, u8 button_column, u8 de
 #endif
   }
 
-#ifdef MBSEQV4L
-  u8 should_be_recorded = seq_record_state.ENABLED && (seq_record_state.ARMED_TRACKS & (1 << visible_track));
-#else
   u8 should_be_recorded = seq_record_state.ENABLED; // Armed tracks not properly supported by MBSEQV4 (w/o L)
-#endif
 
   if( depressed ) {
     // play off event - but only if depressed button matches with last one that played the note
@@ -1070,42 +1211,6 @@ static s32 SEQ_BLM_KeyboardAllNotesOff(void)
   // just to ensure...
   SEQ_RECORD_AllNotesOff();
 
-  return 0; // no error
-}
-
-
-/////////////////////////////////////////////////////////////////////////////
-// LED Update/Button Handler for Keyboard Alt Mode
-/////////////////////////////////////////////////////////////////////////////
-static s32 SEQ_BLM_LED_UpdateKeyboardAltMode(void)
-{
-  return 0; // no error
-}
-
-static s32 SEQ_BLM_BUTTON_GP_KeyboardAltMode(u8 button_row, u8 button_column, u8 depressed)
-{
-  u8 visible_track = SEQ_UI_VisibleTrackGet();
-  seq_cc_trk_t *tcc = &seq_cc_trk[visible_track];
-  u8 event_mode = SEQ_CC_Get(visible_track, SEQ_CC_MIDI_EVENT_MODE);
-
-  int note_shift = 4;
-
-  mios32_midi_port_t port = tcc->midi_port;
-  u8 chn = tcc->midi_chn;
-  u8 note = blm_root_key + ( 15 - button_row ) * note_shift + button_column; 
-
-
-  //simple but note can also be triggered by seq
-
-  if( depressed ) { // play off event 
-      MUTEX_MIDIOUT_TAKE;
-      MIOS32_MIDI_SendNoteOff(port, chn, note, 0);
-      MUTEX_MIDIOUT_GIVE;
-  } else { // play on event
-      MUTEX_MIDIOUT_TAKE;
-      MIOS32_MIDI_SendNoteOn(port, chn, note, 127);
-      MUTEX_MIDIOUT_GIVE;
-  }
   return 0; // no error
 }
 
@@ -1398,8 +1503,8 @@ s32 SEQ_BLM_LED_Update(void)
       SEQ_BLM_LED_Update303Mode();
       break;
 
-    case BLM_MODE_KEYBOARD_ALT:
-      SEQ_BLM_LED_UpdateKeyboardAltMode();
+    case BLM_MODE_AKAI:
+      SEQ_BLM_LED_UpdateAkaiMode();
       break;
 
     default: // BLM_MODE_TRACKS
@@ -1411,7 +1516,6 @@ s32 SEQ_BLM_LED_Update(void)
 
   return 0; // no error
 }
-
 
 /////////////////////////////////////////////////////////////////////////////
 // This function is called when a BLM button has been pressed/depressed
@@ -1442,22 +1546,6 @@ static s32 SEQ_BLM_ButtonCallback(u8 blm, blm_scalar_master_element_t element_id
     // change track if required
     if( blm_mode == BLM_MODE_TRACKS || blm_mode == BLM_MODE_PATTERNS ) {
       u8 new_track = button_y;
-
-#ifdef MBSEQV4L
-      if( blm_mode != BLM_MODE_PATTERNS )
-	ui_selected_tracks = (new_track >= 8) ? 0xff00 : 0x00ff;
-      ui_selected_group = (new_track >= 8) ? 2 : 0;
-      
-      // armed tracks handling: alternate and select all tracks depending on seq selection
-      // can be changed in RecArm page
-      if( ui_selected_tracks & 0xff00 ) {
-	if( (seq_record_state.ARMED_TRACKS & 0x00ff) )
-	  seq_record_state.ARMED_TRACKS = 0xff00;
-      } else {
-	if( (seq_record_state.ARMED_TRACKS & 0xff00) )
-	  seq_record_state.ARMED_TRACKS = 0x00ff;
-      }
-#else
       if( num_rows <= 4 ) {
 	if( new_track >= 4 )
 	  return 0; // invalid channel
@@ -1470,7 +1558,6 @@ static s32 SEQ_BLM_ButtonCallback(u8 blm, blm_scalar_master_element_t element_id
       }
       if( blm_mode != BLM_MODE_PATTERNS )
 	ui_selected_tracks = 1 << (4*ui_selected_group + (new_track % 4));
-#endif
     }
 
     // request display update
@@ -1491,8 +1578,8 @@ static s32 SEQ_BLM_ButtonCallback(u8 blm, blm_scalar_master_element_t element_id
     case BLM_MODE_303:
       SEQ_BLM_BUTTON_GP_303Mode(button_y, button_x, button_depressed);
       break;
-    case BLM_MODE_KEYBOARD_ALT:
-      SEQ_BLM_BUTTON_GP_KeyboardAltMode(button_y, button_x, button_depressed);
+    case BLM_MODE_AKAI:
+      SEQ_BLM_BUTTON_GP_AkaiMode(button_y, button_x, button_depressed);
       break;
     default: // BLM_MODE_TRACKS
       SEQ_BLM_BUTTON_GP_TrackMode(button_y, button_x, button_depressed);
@@ -1538,7 +1625,6 @@ static s32 SEQ_BLM_ButtonCallback(u8 blm, blm_scalar_master_element_t element_id
     if( blm_alt_active == 3 && !came_from_extra_shift_row ) {
 
       switch( blm_mode ) {
-
       case BLM_MODE_GRID: {
 	u8 visible_track = SEQ_UI_VisibleTrackGet();
 	u8 event_mode = SEQ_CC_Get(visible_track, SEQ_CC_MIDI_EVENT_MODE);
@@ -1559,7 +1645,6 @@ static s32 SEQ_BLM_ButtonCallback(u8 blm, blm_scalar_master_element_t element_id
 	BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
 	return 1; // MIDI event has been taken
       }
-
       case BLM_MODE_KEYBOARD: {
 	u8 octave = num_rows - 1 - button_y;
 	blm_root_key = octave*12;
@@ -1598,27 +1683,12 @@ static s32 SEQ_BLM_ButtonCallback(u8 blm, blm_scalar_master_element_t element_id
 	  seq_core_trk_soloed ^= track_mask;
 	  seq_ui_button_state.SOLO = seq_core_trk_soloed ? 1 : 0;
 	} else {
-#ifdef MBSEQV4L
-	  ui_selected_tracks = (new_track >= 8) ? 0xff00 : 0x00ff;
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-
-	  // armed tracks handling: alternate and select all tracks depending on seq selection
-	  // can be changed in RecArm page
-	  if( ui_selected_tracks & 0xff00 ) {
-	    if( (seq_record_state.ARMED_TRACKS & 0x00ff) )
-	      seq_record_state.ARMED_TRACKS = 0xff00;
-	  } else {
-	    if( (seq_record_state.ARMED_TRACKS & 0xff00) )
-	      seq_record_state.ARMED_TRACKS = 0x00ff;
-	  }
-#else
 	  ui_selected_tracks = track_mask;
 	  ui_selected_group = (new_track / 4);
 	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
 
 	  // set/clear encoder fast function if required
 	  SEQ_UI_InitEncSpeed(1); // auto config
-#endif
 	}
       }
       return 1; // MIDI event has been taken
@@ -1626,117 +1696,117 @@ static s32 SEQ_BLM_ButtonCallback(u8 blm, blm_scalar_master_element_t element_id
       blm_selection_t selection = (num_rows <= 8) ? mode_selections_8rows[button_y] : mode_selections_16rows[button_y];
       switch( selection ) {
       case BLM_SELECTION_START:
-	if( !button_depressed ) {
-	  // if in auto mode and BPM generator is clocked in slave mode:
-	  // change to master mode
-	  SEQ_BPM_CheckAutoMaster();
-	  // always restart sequencer
-	  SEQ_BPM_Start();
-	}
-	return 1; // MIDI event has been taken
+        if( !button_depressed ) {
+          // if in auto mode and BPM generator is clocked in slave mode:
+          // change to master mode
+          SEQ_BPM_CheckAutoMaster();
+          // always restart sequencer
+          SEQ_BPM_Start();
+        }
+        return 1; // MIDI event has been taken
 
       case BLM_SELECTION_STOP:
-	if( !button_depressed ) {
-	  // if sequencer running: stop it
-	  // if sequencer already stopped: reset song position
-	  if( SEQ_BPM_IsRunning() )
-	    SEQ_BPM_Stop();
-	  else {
-	    SEQ_SONG_Reset(0);
-	    SEQ_CORE_Reset(0);
-	    SEQ_MIDPLY_Reset();
-	  }
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        // if sequencer running: stop it
+	        // if sequencer already stopped: reset song position
+	        if( SEQ_BPM_IsRunning() )
+	          SEQ_BPM_Stop();
+	        else {
+	          SEQ_SONG_Reset(0);
+	          SEQ_CORE_Reset(0);
+	          SEQ_MIDPLY_Reset();
+	        }
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_MUTE:
-	if( !button_depressed ) {
-	  if( blm_alt_active ) {
-	    seq_core_trk_muted = 0;
-	  } else {
-	    // if mute already active: clear mute mode
-	    // otherwise select mute mode
-	    blm_mute_solo_active = (blm_mute_solo_active == 1) ? 0 : 1;
-	  }
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        if( blm_alt_active ) {
+	          seq_core_trk_muted = 0;
+	        } else {
+	          // if mute already active: clear mute mode
+	          // otherwise select mute mode
+	          blm_mute_solo_active = (blm_mute_solo_active == 1) ? 0 : 1;
+	        }
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_SOLO:
-	if( !button_depressed ) {
-	  if( blm_alt_active ) {
-	    seq_core_trk_soloed = 0;
-	    seq_ui_button_state.SOLO = 0;
-	  } else {
-	    // if solo already active: clear solo mode
-	    // otherwise select solo mode
-	    blm_mute_solo_active = (blm_mute_solo_active == 2) ? 0 : 2;
-	  }
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        if( blm_alt_active ) {
+	          seq_core_trk_soloed = 0;
+	          seq_ui_button_state.SOLO = 0;
+	        } else {
+	          // if solo already active: clear solo mode
+	          // otherwise select solo mode
+	          blm_mute_solo_active = (blm_mute_solo_active == 2) ? 0 : 2;
+	        }
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_UPPER_TRACKS:
-	if( !button_depressed ) {
-	  u16 selected_tracks = ui_selected_tracks;
-	  ui_selected_group ^= 2;
-	  if( ui_selected_group >= 2 ) {
-	    ui_selected_tracks = selected_tracks << 8;
-	  } else {
-	    ui_selected_tracks = selected_tracks >> 8;
-	  }
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        u16 selected_tracks = ui_selected_tracks;
+	        ui_selected_group ^= 2;
+	        if( ui_selected_group >= 2 ) {
+	          ui_selected_tracks = selected_tracks << 8;
+	        } else {
+	          ui_selected_tracks = selected_tracks >> 8;
+	        }
+	        BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_GRID:
-	if( !button_depressed ) {
-	  blm_mode = BLM_MODE_GRID;
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        blm_mode = BLM_MODE_GRID;
+	        BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_TRACKS:
-	if( !button_depressed ) {
-	  blm_mode = BLM_MODE_TRACKS;
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        blm_mode = BLM_MODE_TRACKS;
+	        BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_PATTERNS:
-	if( !button_depressed ) {
-	  blm_mode = BLM_MODE_PATTERNS;
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        blm_mode = BLM_MODE_PATTERNS;
+	        BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_KEYBOARD:
-	if( !button_depressed ) {
-	  blm_mode = BLM_MODE_KEYBOARD;
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        blm_mode = BLM_MODE_KEYBOARD;
+	        BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      }
+	      return 1; // MIDI event has been taken
 
       case BLM_SELECTION_303:
-	if( !button_depressed ) {
-	  blm_mode = BLM_MODE_303;
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	}
-	return 1; // MIDI event has been taken
+	      if( !button_depressed ) {
+	        blm_mode = BLM_MODE_303;
+	        BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      }
+	      return 1; // MIDI event has been taken
+
+      case BLM_SELECTION_AKAI:
+	      if( !button_depressed ) {
+	        blm_mode = BLM_MODE_AKAI;
+	        BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      }
 
       case BLM_SELECTION_ALT:
-	if( !button_depressed ) {
-	  // set to 3 if ALT pressed from extra shift row of a virtual BLM (not available in original BLM16x16+X hardware)
-	  blm_alt_active = came_from_extra_shift_row ? 3 : 1;
-	} else {
-	  blm_alt_active = 0;
-	}
-	BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	return 1; // MIDI event has been taken
-
-      case BLM_SELECTION_KEYBOARD_ALT:
-	if( !button_depressed ) {
-	  blm_mode = BLM_MODE_KEYBOARD_ALT;
-	  BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
-	}
+	      if( !button_depressed ) {
+	        // set to 3 if ALT pressed from extra shift row of a virtual BLM (not available in original BLM16x16+X hardware)
+	        blm_alt_active = came_from_extra_shift_row ? 3 : 1;
+	      } else {
+	        blm_alt_active = 0;
+	      }
+	      BLM_SCALAR_MASTER_ForceDisplayUpdate(0);
+	      return 1; // MIDI event has been taken
 
 	return 1; // MIDI event has been taken
       }

@@ -51,7 +51,7 @@ typedef enum {
   BLM_MODE_PATTERNS,
   BLM_MODE_KEYBOARD,
   BLM_MODE_303,
-  BLM_MODE_KEYBOARD_ALT,
+  BLM_MODE_AKAI,
 } blm_mode_t;//datafux
 
 /////////////////////////////////////////////////////////////////////////////

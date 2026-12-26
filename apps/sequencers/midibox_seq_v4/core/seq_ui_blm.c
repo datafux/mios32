@@ -435,6 +435,9 @@ static s32 LCD_Handler(u8 high_prio)
     case BLM_MODE_303:
       SEQ_LCD_PrintString("303 Mode                                ");
       break;
+    case BLM_MODE_AKAI:
+      SEQ_LCD_PrintString("Akai Mode                               ");
+      break;
     }
   }
   return 0; // no error
