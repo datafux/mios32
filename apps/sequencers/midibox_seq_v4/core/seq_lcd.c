@@ -553,7 +553,17 @@ s32 SEQ_LCD_PrintArp(u8 arp)
 /////////////////////////////////////////////////////////////////////////////
 // prints the gatelength (4 characters)
 /////////////////////////////////////////////////////////////////////////////
-s32 SEQ_LCD_PrintGatelength(u8 len)
+
+#if 1
+
+  s32 SEQ_LCD_PrintGatelength(u8 len)
+{
+  SEQ_LCD_PrintFormattedString("%3d", len);
+  return 0; // no error
+}
+#else
+
+  s32 SEQ_LCD_PrintGatelength(u8 len)
 {
   if( len < 96 ) {
     int len_percent = (len*100)/96;
@@ -565,6 +575,7 @@ s32 SEQ_LCD_PrintGatelength(u8 len)
   return 0; // no error
 }
 
+#endif
 
 /////////////////////////////////////////////////////////////////////////////
 // prints the probability value (4 characters)
